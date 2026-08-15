@@ -1,0 +1,7 @@
+node_modules/
+dist/
+backend/trading-bot.db
+backend/trading-bot.db-shm
+backend/trading-bot.db-wal
+backend/.env
+.angular/

@@ -1,0 +1,91 @@
+<div class="page">
+  <header>
+    <h1>Trading Bot Dashboard</h1>
+    <div class="status-pills" *ngIf="status">
+      <span class="pill" [class.pill-paper]="status.mode === 'paper'" [class.pill-live]="status.mode === 'live'">
+        {{ status.mode === 'paper' ? 'PAPER MODE' : 'LIVE MODE' }}
+      </span>
+      <span class="pill" [class.pill-ok]="status.aiConfigured" [class.pill-warn]="!status.aiConfigured">
+        {{ status.aiConfigured ? 'AI news analysis: ON' : 'AI news analysis: OFF (keyword fallback)' }}
+      </span>
+      <span class="pill" [class.pill-warn]="status.killSwitchEngaged" [class.pill-ok]="!status.killSwitchEngaged">
+        {{ status.killSwitchEngaged ? 'KILL SWITCH ENGAGED' : 'Trading enabled' }}
+      </span>
+    </div>
+  </header>
+
+  <p class="error" *ngIf="errorMessage">{{ errorMessage }}</p>
+
+  <section class="controls">
+    <button (click)="runCycleNow()" [disabled]="loading">
+      {{ loading ? 'Running...' : 'Run trading cycle now' }}
+    </button>
+    <button (click)="toggleKillSwitch()" class="danger">
+      {{ status?.killSwitchEngaged ? 'Disengage kill switch' : 'Engage kill switch' }}
+    </button>
+  </section>
+
+  <section class="grid">
+    <div class="card">
+      <h2>Account</h2>
+      <ng-container *ngIf="account">
+        <p>Equity: {{ account.equity | number: '1.2-2' }}</p>
+        <p>Cash: {{ account.cash | number: '1.2-2' }}</p>
+        <p>Realized P&amp;L today: {{ account.realizedPnlToday | number: '1.2-2' }}</p>
+      </ng-container>
+    </div>
+
+    <div class="card">
+      <h2>Last cycle</h2>
+      <ng-container *ngIf="status?.lastCycle as cycle">
+        <p>Ran at: {{ cycle.ranAt }}</p>
+        <p>Symbols processed: {{ cycle.symbolsProcessed }}</p>
+        <p>Trades placed: {{ cycle.tradesPlaced }}</p>
+        <ul class="notes">
+          <li *ngFor="let n of cycle.notes">{{ n }}</li>
+        </ul>
+      </ng-container>
+      <p *ngIf="!status?.lastCycle">No cycle has run yet - click "Run trading cycle now".</p>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Open positions</h2>
+    <table *ngIf="account && account.positions.length; else noPositions">
+      <thead>
+        <tr><th>Symbol</th><th>Qty</th><th>Avg entry</th><th>Current</th><th>Unrealized P&amp;L</th></tr>
+      </thead>
+      <tbody>
+        <tr *ngFor="let p of account.positions">
+          <td>{{ p.symbol }}</td>
+          <td>{{ p.quantity }}</td>
+          <td>{{ p.averageEntryPrice | number: '1.2-2' }}</td>
+          <td>{{ p.currentPrice | number: '1.2-2' }}</td>
+          <td [class.negative]="p.unrealizedPnl < 0">{{ p.unrealizedPnl | number: '1.2-2' }}</td>
+        </tr>
+      </tbody>
+    </table>
+    <ng-template #noPositions><p>No open positions.</p></ng-template>
+  </section>
+
+  <section class="card">
+    <h2>Trade log</h2>
+    <table *ngIf="trades.length; else noTrades">
+      <thead>
+        <tr><th>Time</th><th>Symbol</th><th>Side</th><th>Qty</th><th>Price</th><th>Status</th><th>Reasoning</th></tr>
+      </thead>
+      <tbody>
+        <tr *ngFor="let t of trades">
+          <td>{{ t.createdAt }}</td>
+          <td>{{ t.symbol }}</td>
+          <td [class.buy]="t.side === 'buy'" [class.sell]="t.side === 'sell'">{{ t.side }}</td>
+          <td>{{ t.quantity }}</td>
+          <td>{{ t.estimatedPrice | number: '1.2-2' }}</td>
+          <td>{{ t.status }}</td>
+          <td class="reasoning">{{ t.reasoning }}</td>
+        </tr>
+      </tbody>
+    </table>
+    <ng-template #noTrades><p>No trades logged yet.</p></ng-template>
+  </section>
+</div>
