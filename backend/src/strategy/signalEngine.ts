@@ -6,13 +6,9 @@ export function combineSignal(
   news: NewsScore,
   weights: StrategyWeights
 ): CombinedSignal {
-  // Pattern direction: bullish patterns push toward buy, bearish toward sell.
-  const patternDirection =
-    pattern.type === 'golden_cross' || pattern.type === 'rsi_oversold_recovery'
-      ? 1
-      : pattern.type === 'death_cross' || pattern.type === 'rsi_overbought'
-        ? -1
-        : 0;
+  // Bullish patterns (direction 1) push toward buy, bearish (-1) toward
+  // sell - each strategy in strategy/patterns.ts decides its own direction.
+  const patternDirection = pattern.direction;
 
   const newsDirection = Math.sign(news.averageSentiment);
 

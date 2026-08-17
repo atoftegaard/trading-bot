@@ -25,17 +25,25 @@ What's real and tested:
 - The Angular dashboard talks to the backend API and builds cleanly.
 
 What's a placeholder you should expect to improve, not blindly trust:
-- The technical pattern detector (`backend/src/strategy/patterns.ts`) is
-  intentionally simple (SMA10/30 crossover + RSI) - a legible starting
-  point, not a strategy known to be profitable.
+- The technical pattern detectors (`backend/src/strategy/patterns.ts`) are
+  legible, correctly-implemented textbook indicators - not strategies known
+  to be profitable. Pick one from the dashboard's "Pattern strategy" card:
+  SMA+RSI combined (default), SMA crossover, RSI reversal, MACD crossover,
+  Bollinger Bands reversion, or Donchian channel breakout.
 - The AI news analysis (`backend/src/ai/newsAnalyzer.ts`) is real (calls
   Claude), but its prompt and scoring are a first pass - watch its
   `reasoning` output in the trade log and tune it.
-- The "continuous learning" piece described in our conversation (periodic
-  recalibration of strategy weights from logged outcomes) is **not yet
-  built** - `strategy_weights` are currently static (see
-  `strategy/signalEngine.ts`'s `defaultWeights`). This is the natural next
-  thing to add once you have some paper-trading history logged.
+
+What's built but still needs real trading history to prove itself:
+- The "continuous learning" piece (`backend/src/strategy/recalibration.ts`)
+  runs weekly, backtests candidate strategy weights against your closed
+  paper trades, and only promotes a new weight version if it clearly beats
+  the current one - see the "Strategy weights" and "Recalibration runs"
+  cards on the dashboard, or `CONTEXT.md`'s "continuously learns and
+  improves" section for the full design. It needs at least
+  `MIN_ROUND_TRIPS_FOR_RECALIBRATION` (default 5) closed paper trades
+  before it'll change anything, so it'll just log "not enough history yet"
+  until you've run for a while.
 
 ## Architecture
 
@@ -45,16 +53,23 @@ backend/   Node + TypeScript + Express
   src/data/marketData.ts       price fetch (falls back to synthetic demo data)
   src/data/newsClient.ts       news fetch + keyword-fallback sentiment
   src/ai/newsAnalyzer.ts       Claude reads the news and judges it (the "AI")
-  src/strategy/patterns.ts     technical pattern detection
+  src/strategy/patterns.ts     selectable pattern-matching strategies (registry)
   src/strategy/signalEngine.ts combines pattern + news into buy/sell/hold
+  src/strategy/backtester.ts   replays historical trades under candidate weights
+  src/strategy/recalibration.ts weekly job: backtest + promote strategy weights
   src/risk/riskManager.ts      position sizing, no-shorting, loss limits
   src/engine/tradingCycle.ts   orchestrates one full cycle
-  src/store/                   SQLite: trade log, signal log, paper ledger
+  src/store/                   SQLite: trade log, signal log, paper ledger, watchlist
   src/scheduler/                node-cron loop (for running on your machine)
   src/server.ts                Express API the dashboard talks to
 
 frontend/  Angular dashboard (status, positions, trade log, kill switch)
 ```
+
+The live chart is built on [lightweight-charts](https://github.com/tradingview/lightweight-charts)
+(Apache 2.0, © TradingView, Inc.) - the on-chart attribution logo is turned
+off (`attributionLogo: false` in `stock-chart.component.ts`), with this note
+serving as the equivalent credit.
 
 Everything, including the paper-trading ledger, lives in one SQLite file
 (`backend/trading-bot.db`) created automatically next to the backend code.
@@ -107,9 +122,12 @@ identically on macOS and Windows - nothing here is platform-specific.
 
 ## Adjusting the watchlist and risk limits
 
-- Watchlist: `backend/src/config/watchlist.ts`. Keep it short while
-  testing - every symbol costs one price call, one news call, and one AI
-  call per cycle.
+- Watchlist: add/remove tickers from the dashboard's "Watchlist" card, or
+  via `GET/POST /api/watchlist` and `DELETE /api/watchlist/:symbol`. It's
+  stored in `trading-bot.db`, not a config file - `backend/src/config/watchlist.ts`
+  only holds `defaultWatchlist`, which seeds the table once on a fresh
+  database. Keep it short while testing - every symbol costs one price
+  call, one news call, and one AI call per cycle.
 - Risk limits: `.env` (`MAX_POSITION_PCT_OF_EQUITY`, `MAX_DAILY_LOSS_PCT`,
   `MAX_OPEN_POSITIONS`) - enforced in `src/risk/riskManager.ts`.
 - Cycle frequency: `.env`'s `CRON_SCHEDULE` (cron syntax), read by
@@ -151,11 +169,10 @@ Before doing that:
 1. Watch it run in paper mode for a while and read the trade log's
    `reasoning` column - that's Claude's and the pattern detector's actual
    rationale for every decision, in plain English.
-2. Add the weekly-retraining piece: a scheduled job that looks at
-   `store.listTrades()` outcomes and adjusts `signalEngine.ts`'s
-   `defaultWeights`, always evaluated against backtested history before
-   being promoted - ask your AI pairing partner to build this once you
-   have a few weeks of paper trades logged.
+2. Once you have a handful of closed paper trades, either wait for the
+   weekly recalibration cron or click "Recalibrate weights now" on the
+   dashboard, and read the "Recalibration runs" card to see whether it
+   found an improvement and why (or why not).
 3. Once you're happy with local testing, we can talk about deploying the
    backend as a scheduled Firebase Cloud Function (same trading-cycle code,
    different trigger) and the Angular app to Firebase Hosting, so it runs

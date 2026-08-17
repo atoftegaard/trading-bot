@@ -1,10 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { watchlist } from '../config/watchlist.js';
 import { env } from '../config/env.js';
 import { getCandles } from '../data/marketData.js';
 import { getRecentNewsSafe } from '../data/newsClient.js';
 import { getNewsScore } from '../ai/newsAnalyzer.js';
-import { detectPattern } from '../strategy/patterns.js';
+import { getStrategyById } from '../strategy/patterns.js';
 import { combineSignal, defaultWeights } from '../strategy/signalEngine.js';
 import { evaluateTrade } from '../risk/riskManager.js';
 import * as saxo from '../broker/saxoClient.js';
@@ -34,8 +33,12 @@ export async function runTradingCycle(): Promise<CycleResult> {
   let tradesPlaced = 0;
 
   const weights = store.getLatestWeights() ?? defaultWeights;
+  const strategy = getStrategyById(store.getActiveStrategyId());
   const killSwitch = store.isKillSwitchEngaged();
   if (killSwitch) notes.push('Kill switch engaged - all trades will be blocked this cycle.');
+
+  const watchlist = store.listWatchlist();
+  if (watchlist.length === 0) notes.push('Watchlist is empty - add symbols via the dashboard or POST /api/watchlist.');
 
   const latestPrices: Record<string, number> = {};
 
@@ -46,7 +49,7 @@ export async function runTradingCycle(): Promise<CycleResult> {
       const currentPrice = candles[candles.length - 1]?.close;
       if (currentPrice) latestPrices[entry.symbol] = currentPrice;
 
-      const pattern = detectPattern(candles);
+      const pattern = strategy.detect(candles);
 
       const { items: newsItems, demo: demoNews } = await getRecentNewsSafe(entry.symbol);
       if (demoNews) notes.push(`${entry.symbol}: no NEWS_API_KEY configured, using synthetic demo news.`);
@@ -56,7 +59,7 @@ export async function runTradingCycle(): Promise<CycleResult> {
       }
 
       const signal = combineSignal(entry.symbol, pattern, newsScore, weights);
-      store.logSignal(signal);
+      const signalId = store.logSignal(signal);
 
       if (signal.action === 'hold' || !currentPrice) continue;
 
@@ -93,7 +96,8 @@ export async function runTradingCycle(): Promise<CycleResult> {
         reasoning: signal.reasoning + (newsScore.aiReasoning ? ` | AI on news: ${newsScore.aiReasoning}` : ''),
         riskNotes: risk.reason,
         createdAt: new Date().toISOString(),
-        brokerOrderId: orderResult.orderId
+        brokerOrderId: orderResult.orderId,
+        signalId
       };
       store.logTrade(logEntry);
       tradesPlaced++;

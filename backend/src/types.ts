@@ -1,3 +1,14 @@
+// Chart resolution for /api/candles. Mapped to Saxo's Horizon (minutes) in
+// broker/saxoClient.ts and to a synthetic candle spacing in data/marketData.ts.
+export type ChartInterval = '1m' | '5m' | '15m' | '1h' | '4h' | '1D' | '1W';
+
+export const CHART_INTERVALS: ChartInterval[] = ['1m', '5m', '15m', '1h', '4h', '1D', '1W'];
+
+// How far back the chart looks, independent of candle granularity above.
+export type ChartRange = '1H' | '6H' | '1D' | '1W' | '1M' | '3M' | '6M' | '12M';
+
+export const CHART_RANGES: ChartRange[] = ['1H', '6H', '1D', '1W', '1M', '3M', '6M', '12M'];
+
 export interface Candle {
   time: string; // ISO timestamp
   open: number;
@@ -22,13 +33,36 @@ export type PatternSignalType =
   | 'death_cross' // fast MA crosses below slow MA
   | 'rsi_oversold_recovery' // RSI was <30 and is now turning up
   | 'rsi_overbought'
+  | 'macd_bullish_cross' // MACD line crosses above its signal line
+  | 'macd_bearish_cross'
+  | 'bollinger_oversold' // close broke below the lower band
+  | 'bollinger_overbought'
+  | 'donchian_breakout_up' // close broke above the prior N-bar high
+  | 'donchian_breakout_down'
+  | 'box_breakout_up' // close broke above the box top (prior day's high, or a rolling consolidation range)
+  | 'box_breakout_down'
+  | 'box_trap_fade_up' // failed breakdown below the box floor, closed back inside - fade back up
+  | 'box_trap_fade_down' // failed breakout above the box top, closed back inside - fade back down
+  | 'box_giveback_up' // a confirmed (multi-bar) breakdown gave back to above the box bottom
+  | 'box_giveback_down' // a confirmed (multi-bar) breakout gave back to below the box top
   | 'none';
 
 export interface PatternResult {
   type: PatternSignalType;
+  direction: -1 | 0 | 1;
   strength: number; // 0..1
   detail: string;
 }
+
+// See strategy/patterns.ts for what each one actually does.
+export type PatternStrategyId =
+  | 'sma_rsi_combined'
+  | 'sma_crossover'
+  | 'rsi_reversal'
+  | 'macd_crossover'
+  | 'bollinger_bands'
+  | 'donchian_breakout'
+  | 'box_breakout';
 
 export interface NewsScore {
   averageSentiment: number; // -1..1
@@ -62,6 +96,10 @@ export interface TradeLogEntry {
   riskNotes: string;
   createdAt: string;
   brokerOrderId?: string;
+  // Links back to the signals row that produced this trade, so the
+  // recalibration job can replay the exact pattern/news inputs under a
+  // candidate weight set. Absent on trades logged before this column existed.
+  signalId?: number;
 }
 
 export interface Position {
@@ -89,5 +127,17 @@ export interface StrategyWeights {
   buyConfidenceThreshold: number;
   sellConfidenceThreshold: number;
   updatedAt: string;
+  notes: string;
+}
+
+export interface RecalibrationRun {
+  id: number;
+  ranAt: string;
+  roundTripsConsidered: number;
+  baselineVersion: number;
+  baselineScore: number;
+  candidateVersion: number | null;
+  candidateScore: number | null;
+  promoted: boolean;
   notes: string;
 }

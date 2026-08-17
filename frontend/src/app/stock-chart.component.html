@@ -1,0 +1,113 @@
+<div class="chart-toolbar">
+  <div class="toolbar-group">
+    <span class="group-label">Symbol</span>
+    <select [(ngModel)]="selectedSymbol" (ngModelChange)="onSymbolChange()" [disabled]="!watchlist.length">
+      <option *ngFor="let w of watchlist" [value]="w.symbol">{{ w.symbol }} - {{ w.displayName }}</option>
+    </select>
+  </div>
+
+  <div class="toolbar-group">
+    <span class="group-label">Candle interval</span>
+    <select [(ngModel)]="selectedInterval" (ngModelChange)="onIntervalChange()">
+      <option *ngFor="let i of intervals" [value]="i">{{ i }}</option>
+    </select>
+  </div>
+
+  <div class="toolbar-group">
+    <span class="group-label">History shown</span>
+    <select [(ngModel)]="selectedRange" (ngModelChange)="onRangeChange()">
+      <option *ngFor="let r of ranges" [value]="r">{{ r }}</option>
+    </select>
+  </div>
+
+  <div class="toolbar-group">
+    <span class="group-label">Drawing tools</span>
+    <div class="button-row">
+      <button type="button" [class.active]="tool === 'cursor'" (click)="setTool('cursor')" title="Select, move, or delete a drawing">
+        Select
+      </button>
+      <button type="button" [class.active]="tool === 'line'" (click)="setTool('line')" title="Click two points to draw a line">
+        Draw line
+      </button>
+      <button
+        type="button"
+        [class.active]="tool === 'rectangle'"
+        (click)="setTool('rectangle')"
+        title="Click two corners to draw a rectangle"
+      >
+        Draw rectangle
+      </button>
+      <button
+        type="button"
+        class="danger"
+        *ngIf="selectedDrawingId"
+        (click)="deleteSelected()"
+        title="Delete the selected drawing (Delete/Backspace also works)"
+      >
+        Delete selected
+      </button>
+      <button type="button" (click)="clearDrawings()" title="Remove every drawing for this symbol">Clear all</button>
+    </div>
+  </div>
+
+  <div class="toolbar-group">
+    <span class="group-label">Indicators</span>
+    <div class="button-row">
+      <button
+        type="button"
+        [class.active]="showSwings"
+        (click)="toggleSwings()"
+        title="Mark local swing highs (orange) and swing lows (purple) on the chart"
+      >
+        Swing highs/lows
+      </button>
+    </div>
+  </div>
+</div>
+
+<div class="chart-substatus">
+  <span
+    class="live-price"
+    *ngIf="livePrice !== null"
+    [class.up]="livePriceUp === true"
+    [class.down]="livePriceUp === false"
+    title="Live quote for the selected symbol, updated every second"
+  >
+    <span class="live-dot"></span>{{ currency }} {{ livePrice | number: displayPrecision }}
+  </span>
+  <span class="chart-status" *ngIf="demoData" title="No Saxo credentials configured - showing synthetic demo prices">DEMO DATA</span>
+  <span class="chart-status" *ngIf="loading">Loading...</span>
+</div>
+
+<p class="error" *ngIf="errorMessage">{{ errorMessage }}</p>
+<p class="hint" *ngIf="tool !== 'cursor'">Click a start point, then an end point, to place the {{ tool }}.</p>
+<p class="hint" *ngIf="tool === 'cursor' && selectedDrawingId">
+  Drag the shape to move it, drag a corner handle to resize it, or press Delete/Backspace to remove it.
+</p>
+
+<div class="chart-wrap" [class.drawing]="tool !== 'cursor'">
+  <div #chartContainer class="chart-container"></div>
+  <canvas
+    #drawCanvas
+    class="chart-overlay"
+    (mousemove)="onCanvasMouseMove($event)"
+    (mousedown)="onCanvasMouseDown($event)"
+    (mouseup)="onCanvasMouseUp()"
+    (mouseleave)="onCanvasMouseLeave()"
+  ></canvas>
+  <div
+    class="ohlc-tooltip"
+    *ngIf="hoverTooltip"
+    [ngStyle]="tooltipStyle"
+    [class.bullish]="hoverTooltip.close >= hoverTooltip.open"
+    [class.bearish]="hoverTooltip.close < hoverTooltip.open"
+  >
+    <div class="ohlc-tooltip-time">{{ hoverTooltip.timeLabel }} · {{ currency }}</div>
+    <div class="ohlc-tooltip-row"><span>O</span>{{ hoverTooltip.open | number: displayPrecision }}</div>
+    <div class="ohlc-tooltip-row"><span>H</span>{{ hoverTooltip.high | number: displayPrecision }}</div>
+    <div class="ohlc-tooltip-row"><span>L</span>{{ hoverTooltip.low | number: displayPrecision }}</div>
+    <div class="ohlc-tooltip-row"><span>C</span>{{ hoverTooltip.close | number: displayPrecision }}</div>
+  </div>
+</div>
+
+<p class="hint" *ngIf="!watchlist.length">Add a ticker to the watchlist above to see its chart.</p>

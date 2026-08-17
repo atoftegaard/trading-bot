@@ -20,18 +20,27 @@
     <button (click)="runCycleNow()" [disabled]="loading">
       {{ loading ? 'Running...' : 'Run trading cycle now' }}
     </button>
+    <button (click)="recalibrateNow()" [disabled]="recalibrating">
+      {{ recalibrating ? 'Recalibrating...' : 'Recalibrate weights now' }}
+    </button>
     <button (click)="toggleKillSwitch()" class="danger">
       {{ status?.killSwitchEngaged ? 'Disengage kill switch' : 'Engage kill switch' }}
     </button>
+  </section>
+
+  <section class="card">
+    <h2>Live chart</h2>
+    <app-stock-chart [watchlist]="watchlist" [trades]="trades" [simOverlay]="chartSimOverlay"></app-stock-chart>
   </section>
 
   <section class="grid">
     <div class="card">
       <h2>Account</h2>
       <ng-container *ngIf="account">
-        <p>Equity: {{ account.equity | number: '1.2-2' }}</p>
-        <p>Cash: {{ account.cash | number: '1.2-2' }}</p>
-        <p>Realized P&amp;L today: {{ account.realizedPnlToday | number: '1.2-2' }}</p>
+        <p>Equity: {{ account.currency }} {{ account.equity | number: '1.2-2' }}</p>
+        <p>Cash: {{ account.currency }} {{ account.cash | number: '1.2-2' }}</p>
+        <p>Realized P&amp;L today: {{ account.currency }} {{ account.realizedPnlToday | number: '1.2-2' }}</p>
+        <p class="hint">Paper ledger is single-currency ({{ account.currency }}) - non-{{ account.currency }} positions below are shown in their own native currency, not converted.</p>
       </ng-container>
     </div>
 
@@ -47,45 +56,191 @@
       </ng-container>
       <p *ngIf="!status?.lastCycle">No cycle has run yet - click "Run trading cycle now".</p>
     </div>
+
+    <div class="card">
+      <h2>Pattern strategy</h2>
+      <p class="hint">Which technical-analysis strategy detects the "pattern" half of each signal (see the news pill above for the other half). Switching this never resets the weekly recalibration below - it keeps tuning how much to trust pattern vs. news regardless of which strategy is active.</p>
+      <select [(ngModel)]="activeStrategyId" (ngModelChange)="changeStrategy()" [disabled]="!strategyOptions.length">
+        <option *ngFor="let s of strategyOptions" [value]="s.id">{{ s.label }}</option>
+      </select>
+      <p class="hint">{{ activeStrategyDescription }}</p>
+    </div>
+
+    <div class="card">
+      <h2>Strategy weights</h2>
+      <ng-container *ngIf="weights">
+        <p>Version: {{ weights.version }}</p>
+        <p>Pattern / news split: {{ weights.patternWeight | number: '1.2-2' }} / {{ weights.newsWeight | number: '1.2-2' }}</p>
+        <p>Buy threshold: {{ weights.buyConfidenceThreshold | number: '1.2-2' }}</p>
+        <p>Sell threshold: {{ weights.sellConfidenceThreshold | number: '1.2-2' }}</p>
+        <p class="hint">{{ weights.notes }}</p>
+      </ng-container>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Strategy comparison</h2>
+    <p class="hint">
+      Simulates every pattern strategy bar-by-bar over the latest trading day for one symbol, long-only with no
+      shorting - exactly the same entry/exit rule the live paper trading engine uses (buy on a long signal while
+      flat, sell on an exit signal while holding). Pattern signal only - the AI news filter isn't part of this,
+      so results won't exactly match what live trading would have done.
+    </p>
+    <form class="watchlist-form" (ngSubmit)="runStrategyBacktest()">
+      <select [(ngModel)]="backtestSymbol" name="backtestSymbol" [disabled]="!watchlist.length">
+        <option *ngFor="let w of watchlist" [value]="w.symbol">{{ w.symbol }} - {{ w.displayName }}</option>
+      </select>
+      <select [(ngModel)]="backtestInterval" name="backtestInterval">
+        <option *ngFor="let i of backtestIntervals" [value]="i">{{ i }}</option>
+      </select>
+      <button type="submit" [disabled]="backtestLoading || !backtestSymbol">
+        {{ backtestLoading ? 'Running...' : 'Compare strategies' }}
+      </button>
+      <button type="button" *ngIf="chartSimOverlay" (click)="clearChartOverlay()">Clear chart overlay</button>
+    </form>
+    <p class="error" *ngIf="backtestError">{{ backtestError }}</p>
+    <p class="hint" *ngIf="backtestResponse?.demo">
+      No Saxo credentials configured - showing results against synthetic demo prices, not real market data.
+    </p>
+    <p class="hint" *ngIf="backtestResponse">
+      Click "Show on chart" on a strategy below to plot its simulated buy/sell markers on the chart above (blue = simulated
+      entry, green/red = simulated exit by profit/loss) - switches the chart to this symbol/interval/1D automatically.
+    </p>
+    <div class="table-scroll" *ngIf="backtestResponse">
+      <table>
+        <thead>
+          <tr><th>Strategy</th><th>Trades</th><th>Wins</th><th>Losses</th><th>Return</th><th>Notes</th><th></th></tr>
+        </thead>
+        <tbody>
+          <tr *ngFor="let r of backtestResponse.results" [class.active-row]="r.strategyId === activeStrategyId">
+            <td>{{ r.label }}{{ r.strategyId === activeStrategyId ? ' (active)' : '' }}</td>
+            <td>{{ r.trades.length }}</td>
+            <td>{{ r.winCount }}</td>
+            <td>{{ r.lossCount }}</td>
+            <td [class.buy]="r.totalReturnPct > 0" [class.negative]="r.totalReturnPct < 0">
+              {{ r.totalReturnPct * 100 | number: '1.2-2' }}%
+            </td>
+            <td class="reasoning">{{ r.openPositionAtEnd ? 'Still holding a position at end of day (unrealized P&L included).' : '' }}</td>
+            <td>
+              <button type="button" (click)="showOnChart(r)" [disabled]="!r.trades.length && !r.openPositionAtEnd">
+                {{ chartSimOverlay?.result === r ? 'Shown on chart' : 'Show on chart' }}
+              </button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Watchlist</h2>
+    <p class="hint">Symbols the bot fetches prices/news for and may trade every cycle. Keep it short - each one costs a price call, a news call, and an AI call per cycle.</p>
+    <form class="watchlist-form" (ngSubmit)="addTicker()">
+      <input type="text" placeholder="Symbol (e.g. AAPL)" [(ngModel)]="newTicker.symbol" name="symbol" required />
+      <input type="text" placeholder="Exchange (e.g. NASDAQ)" [(ngModel)]="newTicker.exchange" name="exchange" required />
+      <input type="text" placeholder="Display name (optional)" [(ngModel)]="newTicker.displayName" name="displayName" />
+      <select [(ngModel)]="newTicker.assetType" name="assetType" title="Saxo's SIM environment only grants real-time quotes for FX pairs, not stocks">
+        <option value="Stock">Stock</option>
+        <option value="FxSpot">FX pair</option>
+      </select>
+      <button type="submit">Add ticker</button>
+    </form>
+    <div class="table-scroll">
+      <table *ngIf="watchlist.length; else noWatchlist">
+        <thead>
+          <tr><th>Symbol</th><th>Exchange</th><th>Display name</th><th>Type</th><th>Currency</th><th></th></tr>
+        </thead>
+        <tbody>
+          <tr *ngFor="let w of watchlist">
+            <td>{{ w.symbol }}</td>
+            <td>{{ w.exchange }}</td>
+            <td>{{ w.displayName }}</td>
+            <td>{{ w.assetType === 'FxSpot' ? 'FX pair' : 'Stock' }}</td>
+            <td>{{ w.currency }}</td>
+            <td><button type="button" class="danger" (click)="removeTicker(w.symbol)">Remove</button></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <ng-template #noWatchlist><p>Watchlist is empty - add a ticker above before running a cycle.</p></ng-template>
+  </section>
+
+  <section class="card">
+    <h2>Recalibration runs</h2>
+    <p class="hint">
+      Weekly job that backtests candidate weight sets against closed paper trades and only promotes a
+      new version if it beats the current one by the configured margin. See CONTEXT.md for the design.
+    </p>
+    <div class="table-scroll">
+      <table *ngIf="recalibrationRuns.length; else noRuns">
+        <thead>
+          <tr>
+            <th>Ran at</th>
+            <th>Round trips</th>
+            <th>Baseline (v)</th>
+            <th>Baseline score</th>
+            <th>Candidate score</th>
+            <th>Promoted</th>
+            <th>Notes</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr *ngFor="let r of recalibrationRuns">
+            <td>{{ r.ranAt }}</td>
+            <td>{{ r.roundTripsConsidered }}</td>
+            <td>{{ r.baselineVersion }}</td>
+            <td>{{ r.baselineScore | number: '1.2-2' }}</td>
+            <td>{{ r.candidateScore === null ? '-' : (r.candidateScore | number: '1.2-2') }}</td>
+            <td [class.buy]="r.promoted">{{ r.promoted ? 'yes (v' + r.candidateVersion + ')' : 'no' }}</td>
+            <td class="reasoning">{{ r.notes }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <ng-template #noRuns><p>No recalibration runs yet.</p></ng-template>
   </section>
 
   <section class="card">
     <h2>Open positions</h2>
-    <table *ngIf="account && account.positions.length; else noPositions">
-      <thead>
-        <tr><th>Symbol</th><th>Qty</th><th>Avg entry</th><th>Current</th><th>Unrealized P&amp;L</th></tr>
-      </thead>
-      <tbody>
-        <tr *ngFor="let p of account.positions">
-          <td>{{ p.symbol }}</td>
-          <td>{{ p.quantity }}</td>
-          <td>{{ p.averageEntryPrice | number: '1.2-2' }}</td>
-          <td>{{ p.currentPrice | number: '1.2-2' }}</td>
-          <td [class.negative]="p.unrealizedPnl < 0">{{ p.unrealizedPnl | number: '1.2-2' }}</td>
-        </tr>
-      </tbody>
-    </table>
+    <div class="table-scroll">
+      <table *ngIf="account && account.positions.length; else noPositions">
+        <thead>
+          <tr><th>Symbol</th><th>Qty</th><th>Avg entry</th><th>Current</th><th>Unrealized P&amp;L</th></tr>
+        </thead>
+        <tbody>
+          <tr *ngFor="let p of account.positions">
+            <td>{{ p.symbol }}</td>
+            <td>{{ p.quantity }}</td>
+            <td>{{ p.currency }} {{ p.averageEntryPrice | number: precisionFor(p.assetType) }}</td>
+            <td>{{ p.currency }} {{ p.currentPrice | number: precisionFor(p.assetType) }}</td>
+            <td [class.negative]="p.unrealizedPnl < 0">{{ p.currency }} {{ p.unrealizedPnl | number: precisionFor(p.assetType) }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
     <ng-template #noPositions><p>No open positions.</p></ng-template>
   </section>
 
   <section class="card">
     <h2>Trade log</h2>
-    <table *ngIf="trades.length; else noTrades">
-      <thead>
-        <tr><th>Time</th><th>Symbol</th><th>Side</th><th>Qty</th><th>Price</th><th>Status</th><th>Reasoning</th></tr>
-      </thead>
-      <tbody>
-        <tr *ngFor="let t of trades">
-          <td>{{ t.createdAt }}</td>
-          <td>{{ t.symbol }}</td>
-          <td [class.buy]="t.side === 'buy'" [class.sell]="t.side === 'sell'">{{ t.side }}</td>
-          <td>{{ t.quantity }}</td>
-          <td>{{ t.estimatedPrice | number: '1.2-2' }}</td>
-          <td>{{ t.status }}</td>
-          <td class="reasoning">{{ t.reasoning }}</td>
-        </tr>
-      </tbody>
-    </table>
+    <div class="table-scroll">
+      <table *ngIf="trades.length; else noTrades">
+        <thead>
+          <tr><th>Time</th><th>Symbol</th><th>Side</th><th>Qty</th><th>Price</th><th>Status</th><th>Reasoning</th></tr>
+        </thead>
+        <tbody>
+          <tr *ngFor="let t of trades">
+            <td>{{ t.createdAt }}</td>
+            <td>{{ t.symbol }}</td>
+            <td [class.buy]="t.side === 'buy'" [class.sell]="t.side === 'sell'">{{ t.side }}</td>
+            <td>{{ t.quantity }}</td>
+            <td>{{ t.currency }} {{ t.estimatedPrice | number: precisionFor(t.assetType) }}</td>
+            <td>{{ t.status }}</td>
+            <td class="reasoning">{{ t.reasoning }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
     <ng-template #noTrades><p>No trades logged yet.</p></ng-template>
   </section>
 </div>
