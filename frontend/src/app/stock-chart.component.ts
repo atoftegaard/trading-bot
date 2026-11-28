@@ -31,17 +31,25 @@ import {
   createChart,
   createSeriesMarkers,
   CandlestickSeries,
+  LineSeries,
   ColorType,
   type CandlestickData,
   type IChartApi,
+  type IChartApiBase,
+  type IPrimitivePaneRenderer,
+  type IPrimitivePaneView,
   type ISeriesApi,
   type ISeriesMarkersPluginApi,
+  type ISeriesPrimitive,
   type Logical,
   type LogicalRange,
   type MouseEventParams,
+  type PrimitivePaneViewZOrder,
+  type SeriesAttachedParameter,
   type SeriesMarker,
   type Time
 } from 'lightweight-charts';
+import type { CanvasRenderingTarget2D } from 'fancy-canvas';
 import {
   ApiService,
   WatchlistEntry,
@@ -97,6 +105,126 @@ interface OhlcTooltip {
   close: number;
 }
 
+interface DayBand {
+  x: number;
+  width: number;
+}
+
+class DayBackgroundPaneRenderer implements IPrimitivePaneRenderer {
+  constructor(
+    private readonly bands: DayBand[],
+    private readonly color: string
+  ) {}
+
+  draw(): void {}
+
+  drawBackground(target: CanvasRenderingTarget2D): void {
+    target.useBitmapCoordinateSpace((scope) => {
+      const ctx = scope.context;
+      ctx.fillStyle = this.color;
+      for (const band of this.bands) {
+        ctx.fillRect(
+          Math.round(band.x * scope.horizontalPixelRatio),
+          0,
+          Math.max(1, Math.round(band.width * scope.horizontalPixelRatio)),
+          scope.bitmapSize.height
+        );
+      }
+    });
+  }
+}
+
+class DayBackgroundPaneView implements IPrimitivePaneView {
+  private bands: DayBand[] = [];
+
+  constructor(
+    private readonly source: DayBackgroundPrimitive,
+    private readonly color: string
+  ) {}
+
+  update(): void {
+    this.bands = this.source.computeBands();
+  }
+
+  zOrder(): PrimitivePaneViewZOrder {
+    return 'bottom';
+  }
+
+  renderer(): IPrimitivePaneRenderer {
+    return new DayBackgroundPaneRenderer(this.bands, this.color);
+  }
+}
+
+/**
+ * Shades every other calendar day behind the candles (attached as a
+ * bottom-zOrder series primitive, so it paints behind the candlestick
+ * series) so adjacent trading days are easy to tell apart at a glance -
+ * the vertical gridlines alone don't make day boundaries obvious once
+ * you're looking at hundreds of intraday bars. The first day of whatever
+ * range is loaded is left unpainted (the card's own background shows
+ * through); every other day after that alternates in a subtle fill.
+ */
+class DayBackgroundPrimitive implements ISeriesPrimitive<Time> {
+  private chart?: IChartApiBase<Time>;
+  private requestUpdate: (() => void) | null = null;
+  private times: number[] = [];
+  private readonly view: DayBackgroundPaneView;
+
+  constructor(color: string) {
+    this.view = new DayBackgroundPaneView(this, color);
+  }
+
+  attached({ chart, requestUpdate }: SeriesAttachedParameter<Time>): void {
+    this.chart = chart;
+    this.requestUpdate = requestUpdate;
+  }
+
+  detached(): void {
+    this.chart = undefined;
+    this.requestUpdate = null;
+  }
+
+  /** `times` must be ascending UTC-seconds bar times, matching the series' current data exactly. */
+  setData(times: number[]): void {
+    this.times = times;
+    this.requestUpdate?.();
+  }
+
+  updateAllViews(): void {
+    this.view.update();
+  }
+
+  paneViews(): readonly IPrimitivePaneView[] {
+    return [this.view];
+  }
+
+  computeBands(): DayBand[] {
+    if (!this.chart || !this.times.length) return [];
+    const timeScale = this.chart.timeScale();
+    const halfBar = timeScale.options().barSpacing / 2;
+    const bands: DayBand[] = [];
+    let dayKey = '';
+    let dayIndex = -1;
+    let bandStartX = 0;
+    let lastX = 0;
+
+    for (const time of this.times) {
+      const x = timeScale.timeToCoordinate(time as Time);
+      if (x === null) continue;
+      const key = new Date(time * 1000).toISOString().slice(0, 10);
+      if (key !== dayKey) {
+        if (dayIndex % 2 === 1) bands.push({ x: bandStartX, width: lastX + halfBar - bandStartX });
+        dayKey = key;
+        dayIndex++;
+        bandStartX = x - halfBar;
+      }
+      lastX = x;
+    }
+    if (dayIndex % 2 === 1) bands.push({ x: bandStartX, width: lastX + halfBar - bandStartX });
+    return bands;
+  }
+}
+
 const CANDLE_POLL_MS = 15_000; // full history resync - catches new bars rolling over
 const LIVE_TICK_MS = 1_000; // fast quote ticks - updates the current forming bar in place
 const HANDLE_HIT_RADIUS = 8;
@@ -146,9 +274,17 @@ export class StockChartComponent implements AfterViewInit, OnChanges, OnDestroy 
 
   private chart?: IChartApi;
   private series?: ISeriesApi<'Candlestick'>;
+  private dayBackground?: DayBackgroundPrimitive;
   private markersApi?: ISeriesMarkersPluginApi<Time>;
   private swingMarkersApi?: ISeriesMarkersPluginApi<Time>;
   private simMarkersApi?: ISeriesMarkersPluginApi<Time>;
+  // What a simulated strategy's decisions were based on (e.g. pdh()/pdl()
+  // lines for a box breakout) - recreated from scratch on every update
+  // rather than diffed, since the whole set changes together with the overlay.
+  private simIndicatorSeries: ISeriesApi<'Line'>[] = [];
+  // Drives the small color-coded legend in the template - kept in sync
+  // alongside simIndicatorSeries by updateSimulatedIndicators().
+  simIndicatorLegend: { name: string; color: string }[] = [];
   private allCandles: CandlestickData<Time>[] = [];
   private drawings: Drawing[] = [];
   private pendingPoint: DataPoint | null = null;
@@ -259,6 +395,7 @@ export class StockChartComponent implements AfterViewInit, OnChanges, OnDestroy 
   private applySimOverlay(): void {
     if (!this.simOverlay) {
       this.updateSimulatedMarkers();
+      this.updateSimulatedIndicators();
       return;
     }
     const { symbol, interval, range } = this.simOverlay;
@@ -273,6 +410,7 @@ export class StockChartComponent implements AfterViewInit, OnChanges, OnDestroy 
       this.loadCandles();
     } else {
       this.updateSimulatedMarkers();
+      this.updateSimulatedIndicators();
     }
   }
 
@@ -312,6 +450,7 @@ export class StockChartComponent implements AfterViewInit, OnChanges, OnDestroy 
       timeScale: { timeVisible: true, secondsVisible: false },
       rightPriceScale: { borderColor: '#2d333b' }
     });
+    (window as any).__dbg = this; // TEMP DEBUG - remove after verification
 
     this.series = this.chart.addSeries(CandlestickSeries, {
       upColor: '#26a69a',
@@ -321,9 +460,18 @@ export class StockChartComponent implements AfterViewInit, OnChanges, OnDestroy 
       wickDownColor: '#ef5350'
     });
 
-    this.markersApi = createSeriesMarkers<Time>(this.series, []);
-    this.swingMarkersApi = createSeriesMarkers<Time>(this.series, []);
-    this.simMarkersApi = createSeriesMarkers<Time>(this.series, []);
+    this.dayBackground = new DayBackgroundPrimitive('rgba(255, 255, 255, 0.04)');
+    this.series.attachPrimitive(this.dayBackground);
+
+    // autoScale defaults to true, which expands the price scale's
+    // auto-range to keep every marker fully in view - so toggling swing
+    // markers or a sim overlay on/off changes that range and the candles
+    // visibly jump as the price axis rescales. Markers are just annotations
+    // here, not something that should ever move the price axis.
+    const markerOptions = { autoScale: false };
+    this.markersApi = createSeriesMarkers<Time>(this.series, [], markerOptions);
+    this.swingMarkersApi = createSeriesMarkers<Time>(this.series, [], markerOptions);
+    this.simMarkersApi = createSeriesMarkers<Time>(this.series, [], markerOptions);
 
     this.chart.subscribeClick((param) => this.handleClick(param));
     this.chart.subscribeCrosshairMove((param) => this.handleCrosshairMove(param));
@@ -362,6 +510,12 @@ export class StockChartComponent implements AfterViewInit, OnChanges, OnDestroy 
    * left edge of the currently loaded history, so zooming out reveals more
    * candles instead of blank space. Reloads with the same visible time
    * window preserved rather than resetting the zoom.
+   *
+   * This can fire while a sim overlay is showing (e.g. a narrow overlay
+   * range like "1D" often doesn't fill the viewport on its own) and widen
+   * the loaded candles past what the overlay's markers/indicator lines were
+   * computed over - that's fine, see simOverlayStale()'s comment for why
+   * the overlay stays correctly positioned rather than needing to clear.
    */
   private maybeExpandHistory(logicalRange: LogicalRange | null): void {
     if (!logicalRange || this.loading || logicalRange.from >= HISTORY_EXPAND_LOGICAL_THRESHOLD) return;
@@ -399,6 +553,7 @@ export class StockChartComponent implements AfterViewInit, OnChanges, OnDestroy 
           close: c.close
         }));
         this.series!.setData(data);
+        this.dayBackground?.setData(data.map((d) => d.time as number));
         this.allCandles = data;
         this.lastBar = data.length ? data[data.length - 1] : null;
         if (savedVisibleRange) {
@@ -409,6 +564,7 @@ export class StockChartComponent implements AfterViewInit, OnChanges, OnDestroy 
         this.updateMarkers();
         this.updateSwingMarkers();
         this.updateSimulatedMarkers();
+        this.updateSimulatedIndicators();
         this.redrawOverlay();
       },
       error: (e) => {
@@ -507,22 +663,39 @@ export class StockChartComponent implements AfterViewInit, OnChanges, OnDestroy 
   }
 
   /**
+   * True once the overlay no longer applies to what's on screen - only a
+   * symbol change actually invalidates it (showing one instrument's
+   * simulated trades/indicators over a different instrument's candles
+   * would be meaningless). An interval/range change alone (e.g. scrolling
+   * far enough to trigger history auto-expand) does *not* clear it:
+   * marketData.ts's synthetic candle generator is anchored to a fixed
+   * point in time, so the same symbol/interval always agrees on a given
+   * calendar bar's price regardless of how much history was requested -
+   * the overlay's markers/indicator lines stay correctly positioned, they
+   * just won't extend into whatever newly-revealed older history the
+   * expanded range shows.
+   */
+  private simOverlayStale(): boolean {
+    if (!this.simOverlay) return true;
+    return this.simOverlay.symbol !== this.selectedSymbol;
+  }
+
+  /**
    * Plots a strategy comparison's simulated entries/exits, distinct in
    * shape and color from real trade fills (updateMarkers, above) so it's
-   * obvious these never actually executed. Cleared whenever the loaded
-   * symbol doesn't match the overlay's symbol - e.g. after the user manually
-   * switches to a different symbol via the dropdown - so stale markers never
-   * get shown against the wrong instrument's candles.
+   * obvious these never actually executed. Cleared once simOverlayStale()
+   * so stale markers never get shown against the wrong candles.
    */
   private updateSimulatedMarkers(): void {
     if (!this.simMarkersApi) return;
-    if (!this.simOverlay || this.simOverlay.symbol !== this.selectedSymbol) {
+    if (this.simOverlayStale()) {
       this.simMarkersApi.setMarkers([]);
       return;
     }
+    const overlay = this.simOverlay!;
     const toTime = (iso: string): Time => Math.floor(new Date(iso).getTime() / 1000) as Time;
     const markers: SeriesMarker<Time>[] = [];
-    for (const t of this.simOverlay.result.trades) {
+    for (const t of overlay.result.trades) {
       markers.push({
         time: toTime(t.entryTime),
         position: 'belowBar',
@@ -538,9 +711,9 @@ export class StockChartComponent implements AfterViewInit, OnChanges, OnDestroy 
         text: `SIM SELL ${t.pnlPct >= 0 ? '+' : ''}${(t.pnlPct * 100).toFixed(1)}%`
       });
     }
-    if (this.simOverlay.result.openPosition) {
+    if (overlay.result.openPosition) {
       markers.push({
-        time: toTime(this.simOverlay.result.openPosition.entryTime),
+        time: toTime(overlay.result.openPosition.entryTime),
         position: 'belowBar',
         color: '#60a5fa',
         shape: 'circle',
@@ -549,6 +722,44 @@ export class StockChartComponent implements AfterViewInit, OnChanges, OnDestroy 
     }
     markers.sort((a, b) => (a.time as number) - (b.time as number));
     this.simMarkersApi.setMarkers(markers);
+  }
+
+  // Cycled across every plotted indicator line, overlay and oscillator
+  // alike, so lines stay visually distinct regardless of how many a
+  // strategy references.
+  private static readonly INDICATOR_COLORS = ['#f59e0b', '#a78bfa', '#34d399', '#f472b6', '#38bdf8', '#fb923c'];
+
+  /**
+   * Plots what a simulated strategy's decisions are actually based on -
+   * every indicator function its entry/exit expressions reference (e.g.
+   * pdh()/pdl() for a box breakout), not just the resulting buy/sell
+   * markers. Price-scale indicators (sma, pdh/pdl, bollinger bands, ...) go
+   * directly on the candlestick pane; oscillators (RSI, MACD) get their own
+   * pane below it since their scale has nothing to do with price. Recreated
+   * from scratch each call - simplest way to keep it in sync with whatever
+   * the current overlay is, and this only runs on overlay/candle changes,
+   * not per-frame.
+   */
+  private updateSimulatedIndicators(): void {
+    if (!this.chart) return;
+    for (const s of this.simIndicatorSeries) this.chart.removeSeries(s);
+    this.simIndicatorSeries = [];
+    this.simIndicatorLegend = [];
+
+    if (this.simOverlayStale()) return;
+
+    this.simOverlay!.indicatorSeries.forEach((series, i) => {
+      const color = StockChartComponent.INDICATOR_COLORS[i % StockChartComponent.INDICATOR_COLORS.length];
+      const paneIndex = series.kind === 'oscillator' ? 1 : 0;
+      const line = this.chart!.addSeries(
+        LineSeries,
+        { color, lineWidth: 1, title: series.name, priceLineVisible: false, lastValueVisible: false },
+        paneIndex
+      );
+      line.setData(series.points.map((p) => ({ time: p.time as Time, value: p.value })));
+      this.simIndicatorSeries.push(line);
+      this.simIndicatorLegend.push({ name: series.name, color });
+    });
   }
 
   // --- Drawing placement (tool = line/rectangle) ---

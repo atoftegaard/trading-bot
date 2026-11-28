@@ -3,7 +3,7 @@ import { env } from '../config/env.js';
 import { getCandles } from '../data/marketData.js';
 import { getRecentNewsSafe } from '../data/newsClient.js';
 import { getNewsScore } from '../ai/newsAnalyzer.js';
-import { getStrategyById } from '../strategy/patterns.js';
+import { getStrategyById } from '../strategy/strategyRegistry.js';
 import { combineSignal, defaultWeights } from '../strategy/signalEngine.js';
 import { evaluateTrade } from '../risk/riskManager.js';
 import * as saxo from '../broker/saxoClient.js';

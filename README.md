@@ -76,8 +76,17 @@ Everything, including the paper-trading ledger, lives in one SQLite file
 
 ## Running it locally (Mac or Windows/PC - both are supported)
 
-Requires Node.js 18+ (you have Node 22, which is fine) on whichever machine
-you run it on.
+Requires Node.js 18-22 (LTS) on whichever machine you run it on. Use the
+`.nvmrc` in the repo root (`nvm use`) to get a known-good version.
+
+> **Windows note:** the backend's `better-sqlite3` dependency is a native
+> module distributed as prebuilt binaries per Node version. On macOS the
+> Xcode command-line tools silently compile it from source if no prebuilt
+> binary matches, so this is easy to miss - but on Windows that source build
+> needs Python + Visual Studio Build Tools, which most machines don't have.
+> Sticking to a Node LTS version (22.x, per `.nvmrc`) avoids this because
+> `better-sqlite3` always has a prebuilt binary for the current LTS; a very
+> new major version (e.g. 24.x right after release) may not have one yet.
 
 ```bash
 cd backend

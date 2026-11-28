@@ -1,7 +1,6 @@
 :host {
   display: block;
-  max-width: 1240px;
-  margin: 0 auto;
+  width: 100%;
   padding: 20px 24px 48px;
   font-size: 13px;
   line-height: 1.45;
@@ -118,7 +117,7 @@ tr.active-row td:first-child { border-left: 2px solid var(--accent); }
 .hint { font-size: 0.78rem; color: var(--text-dim); }
 
 .watchlist-form { display: flex; gap: 6px; flex-wrap: wrap; margin: 10px 0 12px; }
-.watchlist-form input {
+.watchlist-form input, .watchlist-form textarea {
   padding: 6px 9px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
@@ -127,9 +126,16 @@ tr.active-row td:first-child { border-left: 2px solid var(--accent); }
   font-size: 0.78rem;
   font-family: inherit;
 }
-.watchlist-form input::placeholder { color: var(--text-faint); }
+.watchlist-form input::placeholder, .watchlist-form textarea::placeholder { color: var(--text-faint); }
 .watchlist-form button { padding: 6px 12px; }
 td button.danger { padding: 3px 8px; font-size: 0.72rem; }
+
+.watchlist-form label { display: flex; flex-direction: column; gap: 3px; flex: 1 1 260px; font-size: 0.72rem; color: var(--text-dim); }
+.watchlist-form textarea { min-height: 44px; resize: vertical; font-family: monospace; }
+
+code { font-family: monospace; background: var(--bg); padding: 1px 4px; font-size: 0.85em; }
+td code { background: transparent; padding: 0; }
+.syntax-ref summary { cursor: pointer; font-weight: 600; }
 
 .card select {
   appearance: none;

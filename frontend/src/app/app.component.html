@@ -58,15 +58,6 @@
     </div>
 
     <div class="card">
-      <h2>Pattern strategy</h2>
-      <p class="hint">Which technical-analysis strategy detects the "pattern" half of each signal (see the news pill above for the other half). Switching this never resets the weekly recalibration below - it keeps tuning how much to trust pattern vs. news regardless of which strategy is active.</p>
-      <select [(ngModel)]="activeStrategyId" (ngModelChange)="changeStrategy()" [disabled]="!strategyOptions.length">
-        <option *ngFor="let s of strategyOptions" [value]="s.id">{{ s.label }}</option>
-      </select>
-      <p class="hint">{{ activeStrategyDescription }}</p>
-    </div>
-
-    <div class="card">
       <h2>Strategy weights</h2>
       <ng-container *ngIf="weights">
         <p>Version: {{ weights.version }}</p>
@@ -79,21 +70,125 @@
   </section>
 
   <section class="card">
+    <h2>Strategies</h2>
+    <p class="hint">
+      Every strategy - the 7 that ship pre-defined and anything you create - is the same thing:
+      two small text expressions, entry (when to buy) and exit (when to sell), built from
+      technical indicators. No code, no redeploy, and no distinction between "built-in" and
+      "custom" - edit or delete any of them, including the pre-defined ones (at least one has to
+      always exist). Pick which one runs live with the radio button in the list below; every
+      strategy is also included in the comparison further down.
+    </p>
+
+    <details class="syntax-ref">
+      <summary>Syntax reference</summary>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th>Function</th><th>Means</th></tr></thead>
+          <tbody>
+            <tr><td><code>sma(n)</code></td><td>Simple moving average of the last n closes.</td></tr>
+            <tr><td><code>ema(n)</code></td><td>Exponential moving average of the last n closes.</td></tr>
+            <tr><td><code>rsi(n)</code></td><td>Relative Strength Index over n periods (typically 14). 0-100; below 30 is "oversold," above 70 "overbought."</td></tr>
+            <tr><td><code>macd_line(fast, slow)</code></td><td>ema(fast) - ema(slow). Typically macd_line(12, 26).</td></tr>
+            <tr><td><code>macd_signal(fast, slow, signal)</code></td><td>ema(signal) of macd_line(fast, slow). Typically macd_signal(12, 26, 9).</td></tr>
+            <tr><td><code>bollinger_upper(n, k)</code> / <code>bollinger_lower(n, k)</code></td><td>n-period SMA ± k standard deviations. Typically n=20, k=2.</td></tr>
+            <tr><td><code>donchian_high(n)</code> / <code>donchian_low(n)</code></td><td>Highest high / lowest low over the n bars before this one.</td></tr>
+            <tr><td><code>pdh()</code> / <code>pdl()</code></td><td>Previous calendar day's high / low (the classic day-trading "PDH/PDL"). NaN until a full previous day exists.</td></tr>
+            <tr><td><code>coalesce(a, b)</code></td><td>a, unless it's not-a-number (e.g. pdh() too early), in which case b - useful for a fallback.</td></tr>
+            <tr><td><code>close</code> <code>open</code> <code>high</code> <code>low</code></td><td>This bar's price - not a function call, used bare.</td></tr>
+            <tr><td><code>close[-1]</code> <code>high[-2]</code> ...</td><td>Same, N bars back instead of the current one (0 when omitted).</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="hint">
+        Comparators: <code>&gt;</code> <code>&lt;</code> <code>&gt;=</code> <code>&lt;=</code> <code>==</code>, plus
+        <code>crosses_above</code> / <code>crosses_below</code> (true only on the exact bar the crossing happens, not
+        for as long as it stays crossed). Combine conditions with <code>and</code> / <code>or</code> / <code>not</code>
+        and parentheses. Arithmetic (<code>+ - * /</code>) works between indicators and numbers, e.g.
+        <code>close > sma(20) + 5</code>.
+      </p>
+      <p class="hint">Worked examples (each reproducing one of the pre-defined strategies below):</p>
+      <ul>
+        <li>SMA crossover - entry <code>sma(10) crosses_above sma(30)</code>, exit <code>sma(10) crosses_below sma(30)</code></li>
+        <li>RSI reversal - entry <code>rsi(14) crosses_above 30</code>, exit <code>rsi(14) &gt; 70</code></li>
+        <li>MACD crossover - entry <code>macd_line(12,26) crosses_above macd_signal(12,26,9)</code>, exit <code>macd_line(12,26) crosses_below macd_signal(12,26,9)</code></li>
+        <li>Bollinger reversion - entry <code>close &lt; bollinger_lower(20,2)</code>, exit <code>close &gt; bollinger_upper(20,2)</code></li>
+        <li>Donchian breakout - entry <code>close &gt; donchian_high(20)</code>, exit <code>close &lt; donchian_low(20)</code></li>
+        <li>Box breakout - entry <code>close &gt; pdh()</code>, exit <code>close &lt; pdl()</code> (the pre-defined one below also handles failed-breakout fades and confirmed give-backs - see its description)</li>
+      </ul>
+    </details>
+
+    <p class="error" *ngIf="strategyDefError">{{ strategyDefError }}</p>
+
+    <form class="watchlist-form" (ngSubmit)="saveStrategyDefinition()">
+      <input type="text" placeholder="Label (e.g. My RSI dip buy)" [(ngModel)]="strategyDefForm.label" name="sdLabel" required />
+      <input type="text" placeholder="Description (optional)" [(ngModel)]="strategyDefForm.description" name="sdDescription" />
+      <label>Entry (buy) expression
+        <textarea [(ngModel)]="strategyDefForm.entryExpr" name="sdEntry" rows="2" placeholder="e.g. rsi(14) crosses_above 30" required></textarea>
+      </label>
+      <label>Exit (sell) expression
+        <textarea [(ngModel)]="strategyDefForm.exitExpr" name="sdExit" rows="2" placeholder="e.g. rsi(14) > 70" required></textarea>
+      </label>
+      <button type="submit" [disabled]="strategyDefSaving">
+        {{ strategyDefSaving ? 'Saving...' : (editingStrategyDefId ? 'Save changes' : 'Create strategy') }}
+      </button>
+      <button type="button" *ngIf="editingStrategyDefId" (click)="cancelEditStrategyDefinition()">Cancel</button>
+    </form>
+
+    <div class="table-scroll" *ngIf="strategies.length">
+      <table>
+        <thead><tr><th>Live</th><th>Label</th><th>Entry</th><th>Exit</th><th>Min history</th><th></th></tr></thead>
+        <tbody>
+          <tr *ngFor="let s of strategies" [class.active-row]="s.id === activeStrategyId">
+            <td>
+              <input
+                type="radio"
+                name="activeStrategy"
+                [value]="s.id"
+                [(ngModel)]="activeStrategyId"
+                (ngModelChange)="changeStrategy()"
+                [attr.aria-label]="'Run ' + s.label + ' live'"
+              />
+            </td>
+            <td>{{ s.label }}</td>
+            <td class="reasoning"><code>{{ s.entryExpr }}</code></td>
+            <td class="reasoning"><code>{{ s.exitExpr }}</code></td>
+            <td>{{ s.minHistory }}+ bars</td>
+            <td>
+              <button type="button" (click)="editStrategyDefinition(s)">Edit</button>
+              <button type="button" class="danger" (click)="deleteStrategyDefinition(s)" [disabled]="strategies.length <= 1" [title]="strategies.length <= 1 ? 'At least one strategy must always exist' : ''">
+                Delete
+              </button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="hint" *ngIf="strategies.length">Running live: {{ activeStrategyDescription }}</p>
+    <p class="hint" *ngIf="!strategies.length">Loading strategies...</p>
+  </section>
+
+  <section class="card">
     <h2>Strategy comparison</h2>
     <p class="hint">
-      Simulates every pattern strategy bar-by-bar over the latest trading day for one symbol, long-only with no
-      shorting - exactly the same entry/exit rule the live paper trading engine uses (buy on a long signal while
-      flat, sell on an exit signal while holding). Pattern signal only - the AI news filter isn't part of this,
-      so results won't exactly match what live trading would have done.
+      Simulates every pattern strategy bar-by-bar, long-only with no shorting - exactly the same entry/exit rule
+      the live paper trading engine uses (buy on a long signal while flat, sell on an exit signal while holding).
+      Pattern signal only - the AI news filter isn't part of this, so results won't exactly match what live trading
+      would have done. Pick a symbol to backtest against just that one, or leave it on "All symbols" to run every
+      strategy across the whole watchlist and pool the results.
     </p>
     <form class="watchlist-form" (ngSubmit)="runStrategyBacktest()">
       <select [(ngModel)]="backtestSymbol" name="backtestSymbol" [disabled]="!watchlist.length">
+        <option value="">All symbols (pooled)</option>
         <option *ngFor="let w of watchlist" [value]="w.symbol">{{ w.symbol }} - {{ w.displayName }}</option>
+      </select>
+      <select [(ngModel)]="backtestRange" name="backtestRange">
+        <option *ngFor="let o of comparisonRanges" [value]="o.value">{{ o.label }}</option>
       </select>
       <select [(ngModel)]="backtestInterval" name="backtestInterval">
         <option *ngFor="let i of backtestIntervals" [value]="i">{{ i }}</option>
       </select>
-      <button type="submit" [disabled]="backtestLoading || !backtestSymbol">
+      <button type="submit" [disabled]="backtestLoading || !watchlist.length">
         {{ backtestLoading ? 'Running...' : 'Compare strategies' }}
       </button>
       <button type="button" *ngIf="chartSimOverlay" (click)="clearChartOverlay()">Clear chart overlay</button>
@@ -103,27 +198,35 @@
       No Saxo credentials configured - showing results against synthetic demo prices, not real market data.
     </p>
     <p class="hint" *ngIf="backtestResponse">
-      Click "Show on chart" on a strategy below to plot its simulated buy/sell markers on the chart above (blue = simulated
-      entry, green/red = simulated exit by profit/loss) - switches the chart to this symbol/interval/1D automatically.
+      Click "Show on chart" to overlay a strategy's simulated buy/sell markers on the chart above (blue = simulated
+      entry, green/red = simulated exit by profit/loss) - switches the chart to the symbol/interval/range it was
+      simulated on automatically. When a run covers the whole watchlist, this picks the first symbol that strategy
+      actually traded.
     </p>
     <div class="table-scroll" *ngIf="backtestResponse">
       <table>
         <thead>
-          <tr><th>Strategy</th><th>Trades</th><th>Wins</th><th>Losses</th><th>Return</th><th>Notes</th><th></th></tr>
+          <tr>
+            <th>Strategy</th><th>Trades</th><th>Wins</th><th>Losses</th><th>Win rate</th><th>Avg return</th>
+            <th>Notes</th><th></th>
+          </tr>
         </thead>
         <tbody>
           <tr *ngFor="let r of backtestResponse.results" [class.active-row]="r.strategyId === activeStrategyId">
             <td>{{ r.label }}{{ r.strategyId === activeStrategyId ? ' (active)' : '' }}</td>
-            <td>{{ r.trades.length }}</td>
+            <td>{{ r.totalTrades }}</td>
             <td>{{ r.winCount }}</td>
             <td>{{ r.lossCount }}</td>
-            <td [class.buy]="r.totalReturnPct > 0" [class.negative]="r.totalReturnPct < 0">
-              {{ r.totalReturnPct * 100 | number: '1.2-2' }}%
+            <td>{{ r.winRate === null ? '-' : (r.winRate * 100 | number: '1.0-0') + '%' }}</td>
+            <td [class.buy]="r.avgReturnPct > 0" [class.negative]="r.avgReturnPct < 0">
+              {{ r.avgReturnPct * 100 | number: '1.2-2' }}%
             </td>
-            <td class="reasoning">{{ r.openPositionAtEnd ? 'Still holding a position at end of day (unrealized P&L included).' : '' }}</td>
+            <td class="reasoning">
+              {{ r.openPositionSymbols.length ? 'Still holding a position at end of range on ' + r.openPositionSymbols.join(', ') + ' (unrealized P&L included).' : '' }}
+            </td>
             <td>
-              <button type="button" (click)="showOnChart(r)" [disabled]="!r.trades.length && !r.openPositionAtEnd">
-                {{ chartSimOverlay?.result === r ? 'Shown on chart' : 'Show on chart' }}
+              <button type="button" (click)="showOnChart(r)">
+                {{ chartSimOverlay?.result?.strategyId === r.strategyId && chartSimOverlay?.symbol === backtestChartSymbol[r.strategyId] ? 'Shown on chart' : 'Show on chart' }}
               </button>
             </td>
           </tr>

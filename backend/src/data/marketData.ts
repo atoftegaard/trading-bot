@@ -70,16 +70,63 @@ export function hasSaxoCredentials(): boolean {
 // it and getLiveQuote reads/advances it.
 const liveDemoPrice = new Map<string, number>();
 
-function syntheticCandles(seedKey: string, count: number, stepSeconds: number): Candle[] {
-  // Deterministic-ish pseudo-random walk keyed by symbol, so repeated runs
-  // in demo mode behave consistently within a process.
-  let seed = [...seedKey].reduce((a, c) => a + c.charCodeAt(0), 0);
-  const rand = () => {
-    seed = (seed * 9301 + 49297) % 233280;
-    return seed / 233280;
+interface DemoSeriesEntry {
+  candles: Candle[]; // oldest-first, kept at up to MAX_CANDLES long once warmed up
+  seed: number; // LCG state right after generating candles[candles.length - 1]
+  price: number; // == candles[candles.length - 1].close, kept alongside for clarity
+}
+
+// One entry per (symbol, interval) - see syntheticCandles for why this
+// exists: it's not just a speed optimization, it's what makes demo data
+// give consistent answers at all. Never trimmed across symbols (each entry
+// is capped at MAX_CANDLES bars, trivial memory) and resets on restart,
+// same as any other in-memory demo state in this file.
+const demoSeriesCache = new Map<string, DemoSeriesEntry>();
+
+function lcgNext(seed: number): number {
+  return (seed * 9301 + 49297) % 233280;
+}
+
+/** Advances a { seed } ref in place and returns the next [0,1) draw - a tiny mutable wrapper so seed state can be threaded through generateBar without a class. */
+function nextRand(seedRef: { seed: number }): number {
+  seedRef.seed = lcgNext(seedRef.seed);
+  return seedRef.seed / 233280;
+}
+
+function generateBar(seedRef: { seed: number }, priceRef: { price: number }, timeMs: number): Candle {
+  const drift = (nextRand(seedRef) - 0.48) * 2; // slight upward bias
+  priceRef.price = Math.max(1, priceRef.price + drift);
+  const open = priceRef.price - drift * 0.5;
+  const high = Math.max(open, priceRef.price) + nextRand(seedRef);
+  const low = Math.min(open, priceRef.price) - nextRand(seedRef);
+  return {
+    time: new Date(timeMs).toISOString(),
+    open,
+    high,
+    low,
+    close: priceRef.price,
+    volume: Math.floor(500_000 + nextRand(seedRef) * 2_000_000)
   };
-  let price = 50 + rand() * 150;
-  const candles: Candle[] = [];
+}
+
+/**
+ * Deterministic-ish pseudo-random walk keyed by symbol+interval, cached and
+ * only ever *extended* forward in time - never regenerated from scratch on
+ * a warm cache. That's the important part, not just a speed-up: two
+ * separate requests for the same (symbol, interval) used to each start a
+ * fresh walk ending at "now," so a wider request (e.g. the live chart
+ * showing "1W") and a narrower one made moments apart (e.g. a strategy
+ * comparison run against "1D") would each treat a *different* bar as their
+ * "oldest," giving completely different prices for what's nominally the
+ * same calendar day - which is exactly what made pdh()/pdl() lines
+ * computed from one request disagree with the candles a different request
+ * put on screen. Extending a cached series forward instead means a given
+ * historical bar's price is fixed the moment it's first generated and
+ * never changes underneath a chart that's still displaying it, no matter
+ * how much later or with what range it gets re-fetched.
+ */
+export function syntheticCandles(seedKey: string, count: number, stepSeconds: number): Candle[] {
+  const stepMs = stepSeconds * 1000;
   // Align to a fixed step grid (not raw Date.now()) so repeated fetches -
   // e.g. the dashboard chart's 15s poll - produce identical timestamps for
   // bars that haven't rolled over yet. Real broker data is naturally
@@ -87,24 +134,48 @@ function syntheticCandles(seedKey: string, count: number, stepSeconds: number): 
   // a few milliseconds and silently invalidate anything anchored to a bar
   // time, like the chart's drawing tools (timeToCoordinate requires an
   // exact match to a current bar).
-  const stepMs = stepSeconds * 1000;
   const alignedNow = Math.floor(Date.now() / stepMs) * stepMs;
-  for (let i = count - 1; i >= 0; i--) {
-    const drift = (rand() - 0.48) * 2; // slight upward bias
-    price = Math.max(1, price + drift);
-    const open = price - drift * 0.5;
-    const high = Math.max(open, price) + rand();
-    const low = Math.min(open, price) - rand();
-    candles.push({
-      time: new Date(alignedNow - i * stepMs).toISOString(),
-      open,
-      high,
-      low,
-      close: price,
-      volume: Math.floor(500_000 + rand() * 2_000_000)
-    });
+  const cacheKey = `${seedKey}:${stepSeconds}`;
+  let entry = demoSeriesCache.get(cacheKey);
+
+  if (!entry) {
+    // Cold start - generate a full MAX_CANDLES history right away, however
+    // small the actual request is, so a *later*, wider request never needs
+    // to fabricate bars *older* than what's cached (the LCG only runs
+    // forward; there's no cheap way to extend this walk backward).
+    const seedRef = { seed: [...seedKey].reduce((a, c) => a + c.charCodeAt(0), 0) };
+    const priceRef = { price: 50 + nextRand(seedRef) * 150 };
+    const total = Math.max(count, MAX_CANDLES);
+    const candles: Candle[] = [];
+    for (let i = total - 1; i >= 0; i--) candles.push(generateBar(seedRef, priceRef, alignedNow - i * stepMs));
+    entry = { candles, seed: seedRef.seed, price: priceRef.price };
+    demoSeriesCache.set(cacheKey, entry);
+  } else {
+    // Warm cache - extend forward for however many bars have rolled over
+    // since it was last touched (for a symbol nobody's requested in a
+    // while, that could be many bars; each is cheap arithmetic, so no
+    // special-casing a large gap). Everything already cached is untouched.
+    const lastTimeMs = new Date(entry.candles[entry.candles.length - 1].time).getTime();
+    const barsToAdd = Math.round((alignedNow - lastTimeMs) / stepMs);
+    if (barsToAdd > 0) {
+      const seedRef = { seed: entry.seed };
+      const priceRef = { price: entry.price };
+      for (let k = 1; k <= barsToAdd; k++) entry.candles.push(generateBar(seedRef, priceRef, lastTimeMs + k * stepMs));
+      entry.seed = seedRef.seed;
+      entry.price = priceRef.price;
+      const maxKeep = Math.max(count, MAX_CANDLES);
+      if (entry.candles.length > maxKeep) entry.candles = entry.candles.slice(entry.candles.length - maxKeep);
+    }
+    if (entry.candles.length < count) {
+      // Only reachable if a caller ever asks for more than MAX_CANDLES
+      // (shouldn't happen - candleCountForRange already caps at it). Can't
+      // extend backward, so just reset and start over at the larger size.
+      demoSeriesCache.delete(cacheKey);
+      return syntheticCandles(seedKey, count, stepSeconds);
+    }
   }
-  return candles;
+
+  return entry.candles.slice(entry.candles.length - count);
 }
 
 /**

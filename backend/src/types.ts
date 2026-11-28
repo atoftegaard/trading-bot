@@ -45,6 +45,8 @@ export type PatternSignalType =
   | 'box_trap_fade_down' // failed breakout above the box top, closed back inside - fade back down
   | 'box_giveback_up' // a confirmed (multi-bar) breakdown gave back to above the box bottom
   | 'box_giveback_down' // a confirmed (multi-bar) breakout gave back to below the box top
+  | 'custom_expression_entry' // a user-defined strategy/expressionLanguage.ts entry expression evaluated true
+  | 'custom_expression_exit' // ...its exit expression evaluated true
   | 'none';
 
 export interface PatternResult {
@@ -54,15 +56,22 @@ export interface PatternResult {
   detail: string;
 }
 
-// See strategy/patterns.ts for what each one actually does.
-export type PatternStrategyId =
-  | 'sma_rsi_combined'
-  | 'sma_crossover'
-  | 'rsi_reversal'
-  | 'macd_crossover'
-  | 'bollinger_bands'
-  | 'donchian_breakout'
-  | 'box_breakout';
+// A strategy id - either one of the seeded strategies (see
+// strategy/seedStrategies.ts) or a slugified-label id for one a user
+// created. No structural difference between the two - every strategy is
+// just a row in the strategy_definitions table (store.ts), all equally
+// editable/deletable. See strategy/strategyRegistry.ts.
+export type PatternStrategyId = string;
+
+// Every strategy - seeded or user-created - is compiled from this same
+// shape (strategy/expressionLanguage.ts's compileExpression) into this same
+// runtime interface. detect() is a pure function of candle history.
+export interface PatternStrategy {
+  id: string;
+  label: string;
+  description: string;
+  detect: (candles: Candle[]) => PatternResult;
+}
 
 export interface NewsScore {
   averageSentiment: number; // -1..1
@@ -128,6 +137,19 @@ export interface StrategyWeights {
   sellConfidenceThreshold: number;
   updatedAt: string;
   notes: string;
+}
+
+// A strategy as stored (its entry/exit expression source, not yet
+// compiled) - see strategy/strategyRegistry.ts for how this becomes a
+// runtime PatternStrategy, and store.ts for persistence.
+export interface StrategyDefinition {
+  id: string;
+  label: string;
+  description: string;
+  entryExpr: string;
+  exitExpr: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface RecalibrationRun {

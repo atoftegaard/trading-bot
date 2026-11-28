@@ -129,6 +129,22 @@ export interface StrategiesResponse {
   options: PatternStrategyOption[];
 }
 
+export interface StrategyDefinition {
+  id: string;
+  label: string;
+  description: string;
+  entryExpr: string;
+  exitExpr: string;
+  minHistory: number;
+}
+
+export interface StrategyDefinitionInput {
+  label: string;
+  description: string;
+  entryExpr: string;
+  exitExpr: string;
+}
+
 export interface StrategyBacktestTrade {
   entryTime: string;
   entryPrice: number;
@@ -148,22 +164,71 @@ export interface StrategyBacktestResult {
   openPosition?: { entryTime: string; entryPrice: number };
 }
 
+/** One symbol's backtest result for one strategy, as part of an aggregated run. */
+export interface StrategyBacktestBySymbol extends StrategyBacktestResult {
+  symbol: string;
+}
+
+export interface AggregatedStrategyResult {
+  strategyId: string;
+  label: string;
+  totalTrades: number;
+  winCount: number;
+  lossCount: number;
+  winRate: number | null;
+  avgReturnPct: number;
+  openPositionSymbols: string[];
+  bySymbol: StrategyBacktestBySymbol[];
+}
+
+// Comparison timespans the backend accepts - a subset of ChartRange (see
+// backend's COMPARISON_RANGES).
+export type ComparisonRange = '1D' | '1W' | '1M' | '6M' | '12M';
+
+export const COMPARISON_RANGE_OPTIONS: { value: ComparisonRange; label: string }[] = [
+  { value: '1D', label: 'Latest trading day' },
+  { value: '1W', label: 'Last week' },
+  { value: '1M', label: 'Last month' },
+  { value: '6M', label: 'Last 6 months' },
+  { value: '12M', label: 'Last year' }
+];
+
 export interface StrategyBacktestResponse {
+  interval: ChartInterval;
+  range: ComparisonRange;
+  symbols: string[];
+  demo: boolean;
+  results: AggregatedStrategyResult[];
+}
+
+export interface IndicatorPoint {
+  time: number; // unix seconds, matching the candle chart's own bar times
+  value: number;
+}
+
+// overlay = same scale as price (sma, pdh/pdl, bollinger bands, ...) - plot
+// directly on the candlestick pane. oscillator = its own scale (RSI 0-100,
+// MACD) - needs a separate pane, would look broken plotted against price.
+export interface IndicatorSeries {
+  name: string; // e.g. "sma(10)" - already formatted for display
+  kind: 'overlay' | 'oscillator';
+  points: IndicatorPoint[];
+}
+
+export interface StrategyIndicatorsResponse {
   symbol: string;
   interval: ChartInterval;
   range: ChartRange;
-  currency: string;
-  assetType: AssetType;
-  demo: boolean;
-  results: StrategyBacktestResult[];
+  series: IndicatorSeries[];
 }
 
-/** Tells the chart which symbol/interval/range to switch to and which strategy's simulated trades to overlay as markers. */
+/** Tells the chart which symbol/interval/range to switch to, which strategy's simulated trades to overlay as markers, and what indicator values those decisions were based on. */
 export interface ChartSimOverlay {
   symbol: string;
   interval: ChartInterval;
   range: ChartRange;
   result: StrategyBacktestResult;
+  indicatorSeries: IndicatorSeries[];
 }
 
 export interface RecalibrationRun {
@@ -242,9 +307,16 @@ export class ApiService {
     return this.http.get<Quote>(`${this.baseUrl}/api/quote/${encodeURIComponent(symbol)}`);
   }
 
-  getStrategyBacktest(symbol: string, interval: ChartInterval): Observable<StrategyBacktestResponse> {
-    return this.http.get<StrategyBacktestResponse>(`${this.baseUrl}/api/strategy-backtest/${encodeURIComponent(symbol)}`, {
-      params: { interval }
+  /** Omit `symbol` (or pass '') to run every watchlist symbol pooled per strategy; pass one to narrow to just that symbol. */
+  getStrategyBacktest(range: ComparisonRange, interval: ChartInterval, symbol?: string): Observable<StrategyBacktestResponse> {
+    return this.http.get<StrategyBacktestResponse>(`${this.baseUrl}/api/strategy-backtest`, {
+      params: symbol ? { range, interval, symbol } : { range, interval }
+    });
+  }
+
+  getStrategyIndicators(symbol: string, strategyId: string, interval: ChartInterval, range: ChartRange): Observable<StrategyIndicatorsResponse> {
+    return this.http.get<StrategyIndicatorsResponse>(`${this.baseUrl}/api/strategy-indicators/${encodeURIComponent(symbol)}`, {
+      params: { strategyId, interval, range }
     });
   }
 
@@ -254,5 +326,21 @@ export class ApiService {
 
   setActiveStrategy(id: string): Observable<{ active: string }> {
     return this.http.post<{ active: string }>(`${this.baseUrl}/api/strategy`, { id });
+  }
+
+  getStrategyDefinitions(): Observable<{ strategies: StrategyDefinition[] }> {
+    return this.http.get<{ strategies: StrategyDefinition[] }>(`${this.baseUrl}/api/strategy-definitions`);
+  }
+
+  createStrategyDefinition(input: StrategyDefinitionInput): Observable<StrategyDefinition> {
+    return this.http.post<StrategyDefinition>(`${this.baseUrl}/api/strategy-definitions`, input);
+  }
+
+  updateStrategyDefinition(id: string, input: StrategyDefinitionInput): Observable<StrategyDefinition> {
+    return this.http.put<StrategyDefinition>(`${this.baseUrl}/api/strategy-definitions/${encodeURIComponent(id)}`, input);
+  }
+
+  deleteStrategyDefinition(id: string): Observable<{ deleted: string }> {
+    return this.http.delete<{ deleted: string }>(`${this.baseUrl}/api/strategy-definitions/${encodeURIComponent(id)}`);
   }
 }

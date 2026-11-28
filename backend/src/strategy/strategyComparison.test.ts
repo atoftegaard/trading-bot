@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { backtestStrategy } from './strategyComparison.js';
-import type { PatternStrategy } from './patterns.js';
-import type { Candle, PatternResult } from '../types.js';
+import { aggregateStrategyResults, backtestStrategy } from './strategyComparison.js';
+import type { Candle, PatternResult, PatternStrategy } from '../types.js';
 
 function candle(close: number, time = '2026-08-01T00:00:00.000Z'): Candle {
   return { time, open: close, high: close, low: close, close, volume: 0 };
@@ -70,5 +69,66 @@ describe('backtestStrategy', () => {
     expect(result.winCount).toBe(0);
     expect(result.lossCount).toBe(1);
     expect(result.totalReturnPct).toBeCloseTo(-0.1);
+  });
+
+  it('reportFromIndex: detect() still sees warmup bars, but signals before it are ignored', () => {
+    // idx:  0   1   2   3   4
+    // dir:  1  -1   1  -1   0   <- a signal at idx 0 (in the warmup region) and idx 1 (also warmup) should have no effect
+    const closes = [100, 110, 100, 120, 115];
+    const candles = closes.map((c, i) => candle(c, `2026-08-01T0${i}:00:00.000Z`));
+    const strategy = scripted([1, -1, 1, -1, 0]);
+    // reportFromIndex=2: only the idx=2 entry / idx=3 exit should be reported.
+    const result = backtestStrategy(candles, strategy, 2);
+    expect(result.trades).toHaveLength(1);
+    expect(result.trades[0]).toMatchObject({ entryPrice: 100, exitPrice: 120 });
+  });
+
+  it('reportFromIndex: a position opened during warmup is not retroactively reported even if it would exit inside the reported window', () => {
+    // idx:  0   1   2
+    // dir:  1   0  -1   <- opened during warmup (idx 0), only the exit (idx 2) is inside the reported window
+    const closes = [100, 105, 110];
+    const candles = closes.map((c, i) => candle(c, `2026-08-01T0${i}:00:00.000Z`));
+    const strategy = scripted([1, 0, -1]);
+    const result = backtestStrategy(candles, strategy, 1);
+    // The exit signal at idx 2 has no open position to close (from the
+    // reported window's perspective, nothing ever entered) - a live bot
+    // that started watching at idx 1 would see exactly the same thing.
+    expect(result.trades).toHaveLength(0);
+    expect(result.openPositionAtEnd).toBe(false);
+  });
+});
+
+describe('aggregateStrategyResults', () => {
+  it('pools trade counts and averages returns across symbols, per strategy', () => {
+    const candlesA = [100, 90].map((c, i) => candle(c, `2026-08-01T0${i}:00:00.000Z`));
+    const candlesB = [100, 110].map((c, i) => candle(c, `2026-08-01T0${i}:00:00.000Z`));
+    const strategy = scripted([1, -1]);
+
+    const perSymbol = [
+      { symbol: 'AAA', results: [backtestStrategy(candlesA, strategy)] },
+      { symbol: 'BBB', results: [backtestStrategy(candlesB, strategy)] }
+    ];
+
+    const [agg] = aggregateStrategyResults(perSymbol);
+
+    expect(agg.strategyId).toBe('sma_rsi_combined');
+    expect(agg.totalTrades).toBe(2);
+    expect(agg.winCount).toBe(1);
+    expect(agg.lossCount).toBe(1);
+    expect(agg.winRate).toBeCloseTo(0.5);
+    // AAA: -10%, BBB: +10% -> average 0%, not a pooled sum.
+    expect(agg.avgReturnPct).toBeCloseTo(0);
+    expect(agg.bySymbol.map((r) => r.symbol)).toEqual(['AAA', 'BBB']);
+  });
+
+  it('reports a null win rate when no symbol produced a closed trade', () => {
+    const candles = [100, 100].map((c, i) => candle(c, `2026-08-01T0${i}:00:00.000Z`));
+    const strategy = scripted([0, 0]);
+    const perSymbol = [{ symbol: 'AAA', results: [backtestStrategy(candles, strategy)] }];
+
+    const [agg] = aggregateStrategyResults(perSymbol);
+
+    expect(agg.winRate).toBeNull();
+    expect(agg.totalTrades).toBe(0);
   });
 });

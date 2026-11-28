@@ -188,3 +188,18 @@
   color: var(--text-faint);
   font-weight: 700;
 }
+
+.indicator-legend {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  z-index: 3;
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  pointer-events: none;
+  font-size: 0.68rem;
+  color: var(--text-dim);
+}
+.indicator-legend-item { display: flex; align-items: center; gap: 4px; }
+.indicator-legend-swatch { width: 8px; height: 8px; border-radius: 50%; }

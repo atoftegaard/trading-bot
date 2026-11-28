@@ -108,6 +108,11 @@
     <div class="ohlc-tooltip-row"><span>L</span>{{ hoverTooltip.low | number: displayPrecision }}</div>
     <div class="ohlc-tooltip-row"><span>C</span>{{ hoverTooltip.close | number: displayPrecision }}</div>
   </div>
+  <div class="indicator-legend" *ngIf="simIndicatorLegend.length">
+    <span *ngFor="let l of simIndicatorLegend" class="indicator-legend-item">
+      <span class="indicator-legend-swatch" [style.background]="l.color"></span>{{ l.name }}
+    </span>
+  </div>
 </div>
 
 <p class="hint" *ngIf="!watchlist.length">Add a ticker to the watchlist above to see its chart.</p>

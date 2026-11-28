@@ -7,9 +7,9 @@
 import Database from 'better-sqlite3';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { CombinedSignal, PatternStrategyId, RecalibrationRun, StrategyWeights, TradeLogEntry } from '../types.js';
+import type { CombinedSignal, PatternStrategyId, RecalibrationRun, StrategyDefinition, StrategyWeights, TradeLogEntry } from '../types.js';
 import { defaultWatchlist, type WatchlistEntry } from '../config/watchlist.js';
-import { DEFAULT_STRATEGY_ID } from '../strategy/patterns.js';
+import { DEFAULT_STRATEGY_ID, SEED_STRATEGIES } from '../strategy/seedStrategies.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const dbPath = path.join(__dirname, '..', '..', 'trading-bot.db');
@@ -70,6 +70,16 @@ db.exec(`
     assetType TEXT NOT NULL DEFAULT 'Stock',
     addedAt TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS strategy_definitions (
+    id TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    description TEXT NOT NULL,
+    entryExpr TEXT NOT NULL,
+    exitExpr TEXT NOT NULL,
+    createdAt TEXT NOT NULL,
+    updatedAt TEXT NOT NULL
+  );
 `);
 
 // Migration: watchlist.assetType was added after the initial schema.
@@ -93,6 +103,25 @@ if (watchlistCount === 0) {
     for (const entry of entries) insertSeed.run({ ...entry, addedAt: new Date().toISOString() });
   });
   seedAll(defaultWatchlist);
+}
+
+// Seed the strategy list from SEED_STRATEGIES exactly once, the first time
+// the app runs against a fresh database - after that these are ordinary
+// rows, exactly as editable/deletable as anything a user creates via
+// POST /api/strategy-definitions (see strategyMigration.test.ts for the
+// proof these reproduce the behavior of the hardcoded strategies they
+// replaced).
+const strategyCount = (db.prepare(`SELECT COUNT(*) AS n FROM strategy_definitions`).get() as { n: number }).n;
+if (strategyCount === 0) {
+  const insertStrategySeed = db.prepare(
+    `INSERT INTO strategy_definitions (id, label, description, entryExpr, exitExpr, createdAt, updatedAt)
+     VALUES (@id, @label, @description, @entryExpr, @exitExpr, @createdAt, @updatedAt)`
+  );
+  const seedStrategies = db.transaction((defs: typeof SEED_STRATEGIES) => {
+    const now = new Date().toISOString();
+    for (const def of defs) insertStrategySeed.run({ ...def, createdAt: now, updatedAt: now });
+  });
+  seedStrategies(SEED_STRATEGIES);
 }
 
 // Migration: trades.signalId was added after the initial schema. Existing
@@ -210,4 +239,25 @@ export function getActiveStrategyId(): PatternStrategyId {
 
 export function setActiveStrategyId(id: PatternStrategyId) {
   setAppState('active_pattern_strategy', id);
+}
+
+export function listStrategies(): StrategyDefinition[] {
+  return db.prepare(`SELECT * FROM strategy_definitions ORDER BY createdAt`).all() as StrategyDefinition[];
+}
+
+export function getStrategy(id: string): StrategyDefinition | null {
+  return (db.prepare(`SELECT * FROM strategy_definitions WHERE id = ?`).get(id) as StrategyDefinition | undefined) ?? null;
+}
+
+/** Insert-or-update by id. Caller (server.ts) is responsible for validating entryExpr/exitExpr compile before this is ever called. */
+export function saveStrategy(def: StrategyDefinition) {
+  db.prepare(
+    `INSERT OR REPLACE INTO strategy_definitions (id, label, description, entryExpr, exitExpr, createdAt, updatedAt)
+     VALUES (@id, @label, @description, @entryExpr, @exitExpr, @createdAt, @updatedAt)`
+  ).run(def);
+}
+
+export function deleteStrategy(id: string): boolean {
+  const result = db.prepare(`DELETE FROM strategy_definitions WHERE id = ?`).run(id);
+  return result.changes > 0;
 }
